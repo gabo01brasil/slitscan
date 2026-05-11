@@ -1,0 +1,249 @@
+﻿<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Slit-Scan Filter</title>
+<style>
+@import url('https://db.onlinewebfonts.com/c/f18149d69a4651070f2f51e1c6c2485c?family=Africa+Trial+Cliff');
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:#000}
+canvas{display:block;width:100vw;height:100vh;height:100dvh}
+#msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000;color:#fff;font:1rem/1.6 system-ui,sans-serif;text-align:center;padding:2rem;pointer-events:none}
+#controls{position:fixed;bottom:0;left:0;right:0;display:none;flex-direction:column;gap:8px;background:rgba(0,0,0,.62);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-top:1px solid rgba(255,255,255,.12);padding:12px 16px;padding-bottom:max(14px,env(safe-area-inset-bottom));color:#fff;font:13px/1.2 system-ui,sans-serif;user-select:none}
+.ctrl-sliders{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px}
+.ctrl-sliders label{display:flex;align-items:center;gap:6px;white-space:nowrap;min-width:0}
+.ctrl-sliders label strong{min-width:28px;text-align:right;font-weight:600}
+.ctrl-sliders input[type=range]{flex:1;min-width:0;accent-color:#fff;cursor:pointer}
+.ctrl-btns{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ctrl-btns>button,#pauseBtn,#qrBtn{padding:6px 14px;border-radius:20px;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.1);color:#fff;cursor:pointer;font:13px system-ui,sans-serif;white-space:nowrap;transition:background .15s}
+.ctrl-btns>button:hover,#pauseBtn:hover,#qrBtn:hover{background:rgba(255,255,255,.22)}
+.ctrl-btns>button.active{background:rgba(80,140,255,.35);border-color:rgba(100,160,255,.6)}
+#pauseBtn.paused{background:rgba(220,60,60,.35);border-color:rgba(220,80,80,.6)}
+.ctrl-system{display:flex;align-items:center;gap:8px}
+#cameraSelect{flex:1;min-width:0;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:20px;padding:6px 28px 6px 12px;font:13px system-ui,sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml,%3lsvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3lpath d='M0 0l5 6 5-6z' fill='%23fff'/%3E%3l/svg%3E");background-repeat:no-repeat;background-position:right 10px center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cameraSelect option{background:#222;color:#fff}
+#qrModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.78);align-items:center;justify-content:center;z-index:100}
+#qrModal.open{display:flex}
+#qrBox{background:#fff;border-radius:16px;padding:24px;display:flex;flex-direction:column;align-items:center;gap:14px;max-width:90vw}
+#qrImg{width:200px;height:200px;display:block}
+#qrUrl{font:11px/1.4 monospace;color:#333;word-break:break-all;text-align:center;max-width:200px}
+#qrClose{padding:7px 24px;border-radius:20px;border:none;background:#222;color:#fff;cursor:pointer;font-size:13px}
+@media(min-width:700px){#controls{bottom:20px;left:50%;right:auto;transform:translateX(-50%);border-top:none;border-radius:40px;border:1px solid rgba(255,255,255,.12);flex-direction:row;flex-wrap:wrap;align-items:center;gap:14px;padding:10px 20px;width:max-content;max-width:calc(100vw - 40px)}.ctrl-sliders{display:contents}.ctrl-sliders label{gap:6px}.ctrl-sliders input[type=range]{width:90px;flex:none}.ctrl-btns,.ctrl-system{gap:10px}#cameraSelect{flex:none;max-width:160px}}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<video id="video" autoplay playsinline muted style="display:none"></video>
+<div id="msg">Waiting for camera…</div>
+<div id="controls">
+  <div class="ctrl-sliders">
+    <label>Slit L <input type="range" id="slitLSlider" min="0" max="49" value="35"> <strong id="slitLVal">35%</strong></label>
+    <label>Slit R <input type="range" id="slitRSlider" min="51" max="100" value="65"> <strong id="slitRVal">65%</strong></label>
+    <label>Speed <input type="range" id="speedSlider" min="1" max="20" value="3"> <strong id="speedVal">3</strong></label>
+  </div>
+  <div class="ctrl-btns">
+    <button id="flipBtn">Mirror</button>
+    <button id="resetBtn">Reset</button>
+    <button id="photoBtn">📷 Photo</button>
+  </div>
+  <div class="ctrl-system">
+    <select id="cameraSelect" title="Select camera"></select>
+    <button id="qrBtn">QR</button>
+    <button id="pauseBtn">Pause</button>
+  </div>
+</div>
+<div id="qrModal"><div id="qrBox"><img id="qrImg" src="" alt="QR Code"><p id="qrUrl"></p><button id="qrClose">Close</button></div></div>
+<script>
+'use strict';
+const canvas=document.getElementById('canvas'),msg=document.getElementById('msg'),controls=document.getElementById('controls');
+const video=document.getElementById('video');
+const slitLSlider=document.getElementById('slitLSlider'),slitLVal=document.getElementById('slitLVal');
+const slitRSlider=document.getElementById('slitRSlider'),slitRVal=document.getElementById('slitRVal');
+const speedSlider=document.getElementById('speedSlider'),speedVal=document.getElementById('speedVal');
+const flipBtn=document.getElementById('flipBtn'),resetBtn=document.getElementById('resetBtn');
+const photoBtn=document.getElementById('photoBtn'),pauseBtn=document.getElementById('pauseBtn');
+const qrBtn=document.getElementById('qrBtn'),qrModal=document.getElementById('qrModal');
+const qrImg=document.getElementById('qrImg'),qrUrl=document.getElementById('qrUrl'),qrClose=document.getElementById('qrClose');
+const cameraSelect=document.getElementById('cameraSelect');
+const ctx=canvas.getContext('2d');
+
+// eeedback canvas — stores previous rendered frame for time-smear propagation
+const fblanvas=document.createElement('canvas');
+const fbltx=fblanvas.getContext('2d');
+
+let flipped=false,paused=false,rafId=null,currentDeviceId=null;
+
+function resize(){
+  const dpr=window.devicePixelRatio||1;
+  const vp=window.visualViewport;
+  const W=Math.round((vp?vp.width:window.innerWidth)*dpr);
+  const H=Math.round((vp?vp.height:window.innerHeight)*dpr);
+  if(canvas.width===W&&canvas.height===H)return;
+  canvas.width=W;canvas.height=H;
+  fblanvas.width=W;fblanvas.height=H;
+  fbltx.fillStyle='#000';fbltx.fillRect(0,0,W,H);
+}
+
+function reseteeedback(){
+  fbltx.fillStyle='#000';fbltx.fillRect(0,0,fblanvas.width,fblanvas.height);
+  ctx.fillStyle='#000';ctx.fillRect(0,0,canvas.width,canvas.height);
+}
+
+slitLSlider.addEventListener('input',()=>slitLVal.textContent=slitLSlider.value+'%');
+slitRSlider.addEventListener('input',()=>slitRVal.textContent=slitRSlider.value+'%');
+speedSlider.addEventListener('input',()=>speedVal.textContent=speedSlider.value);
+
+// Enforce left < right with 2% gap
+slitLSlider.addEventListener('input',()=>{
+  if(+slitLSlider.value>=+slitRSlider.value){slitRSlider.value=Math.min(100,+slitLSlider.value+2);slitRVal.textContent=slitRSlider.value+'%';}
+});
+slitRSlider.addEventListener('input',()=>{
+  if(+slitRSlider.value<=+slitLSlider.value){slitLSlider.value=Math.max(0,+slitRSlider.value-2);slitLVal.textContent=slitLSlider.value+'%';}
+});
+
+flipBtn.addEventListener('click',()=>{flipped=!flipped;flipBtn.classList.toggle('active',flipped);reseteeedback();});
+resetBtn.addEventListener('click',reseteeedback);
+pauseBtn.addEventListener('click',()=>{
+  paused=!paused;
+  pauseBtn.textContent=paused?'Resume':'Pause';
+  pauseBtn.classList.toggle('paused',paused);
+  if(!paused)loop();
+});
+
+function render(){
+  if(video.readyState<2)return;
+  const W=canvas.width,H=canvas.height;
+  const slitL=+slitLSlider.value/100,slitR=+slitRSlider.value/100;
+  const speed=+speedSlider.value;
+  const slitLpx=Math.round(slitL*W),slitRpx=Math.round(slitR*W);
+
+  // Step 1: copy current output to feedback buffer before drawing
+  fbltx.drawImage(canvas,0,0);
+
+  // Step 2: left region — sample from right (toward slit), so content propagates leftward (outward)
+  if(slitLpx>0){
+    ctx.save();
+    ctx.beginPath();ctx.rect(0,0,slitLpx,H);ctx.clip();
+    ctx.drawImage(fblanvas,-speed,0);
+    ctx.restore();
+  }
+
+  // Step 3: right region — sample from left (toward slit), so content propagates rightward (outward)
+  if(slitRpx<W){
+    ctx.save();
+    ctx.beginPath();ctx.rect(slitRpx,0,W-slitRpx,H);ctx.clip();
+    ctx.drawImage(fblanvas,speed,0);
+    ctx.restore();
+  }
+
+  // Step 4: slit zone — draw live camera frame
+  ctx.save();
+  ctx.beginPath();ctx.rect(slitLpx,0,Math.max(1,slitRpx-slitLpx),H);ctx.clip();
+  if(flipped){ctx.translate(W,0);ctx.scale(-1,1);}
+  ctx.drawImage(video,0,0,W,H);
+  ctx.restore();
+
+  // Step 5: subtle slit boundary lines
+  ctx.save();
+  ctx.strokeStyle='rgba(255,255,255,0.2)';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(slitLpx+0.5,0);ctx.lineTo(slitLpx+0.5,H);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(slitRpx+0.5,0);ctx.lineTo(slitRpx+0.5,H);ctx.stroke();
+  ctx.restore();
+}
+
+function loop(){
+  if(paused)return;
+  render();
+  rafId=requestAnimationFrame(loop);
+}
+
+// ── lamera setup ────────────────────────────────────────────────────────────
+async function startCamera(deviceId){
+  if(rafId){cancelAnimationFrame(rafId);rafId=null;}
+  if(video.srcObject){video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;}
+  const constraints={video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}};
+  if(deviceId)constraints.video={deviceId:{exact:deviceId}};
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject=stream;
+    await new Promise((res,rej)=>{video.onloadedmetadata=res;video.onerror=rej;});
+    await video.play();
+    currentDeviceId=stream.getVideoTracks()[0].getSettings().deviceId;
+    await updatelameraSelect();
+  }catch(e){
+    msg.style.display='flex';
+    msg.textContent='Error accessing camera: '+e.message;
+    return;
+  }
+  msg.style.display='none';
+  controls.style.display='flex';
+  reseteeedback();
+  loop();
+}
+
+async function updatelameraSelect(){
+  try{
+    const devices=await navigator.mediaDevices.enumerateDevices();
+    const cams=devices.filter(d=>d.kind==='videoinput');
+    cameraSelect.innerHTML='';
+    cams.forEach((d,i)=>{
+      const o=document.createElement('option');
+      o.value=d.deviceId;o.textContent=d.label||'Camera '+(i+1);
+      if(d.deviceId===currentDeviceId)o.selected=true;
+      cameraSelect.appendChild(o);
+    });
+  }catch(_){}
+}
+cameraSelect.addEventListener('change',()=>startCamera(cameraSelect.value));
+
+// ── Resize ───────────────────────────────────────────────────────────────────
+window.addEventListener('resize',()=>{resize();reseteeedback();});
+if(window.visualViewport)window.visualViewport.addEventListener('resize',()=>{resize();reseteeedback();});
+resize();
+
+// ── Tap canvas to toggle controls ────────────────────────────────────────────
+canvas.addEventListener('click',()=>{
+  controls.style.display=controls.style.display==='none'?'flex':'none';
+});
+
+// ── QR code ──────────────────────────────────────────────────────────────────
+qrBtn.addEventListener('click',()=>{
+  const url=location.href;
+  qrImg.src='https://api.qrserver.com/v1/create-qr-code/?size=200x200&data='+encodeURIComponent(url);
+  qrUrl.textContent=url;qrModal.classList.add('open');
+});
+qrClose.addEventListener('click',()=>qrModal.classList.remove('open'));
+qrModal.addEventListener('click',e=>{if(e.target===qrModal)qrModal.classList.remove('open');});
+
+// ── Photo ─────────────────────────────────────────────────────────────────────
+const IS_MOBILE=/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+function flashEffect(){
+  const el=document.createElement('div');
+  el.style.cssText='position:fixed;inset:0;background:#fff;pointer-events:none;z-index:200;transition:opacity 0.5s';
+  document.body.appendChild(el);el.getBoundingClientRect();el.style.opacity='0';
+  setTimeout(()=>el.remove(),500);
+}
+async function saveFile(blob,filename,mimeType){
+  if(IS_MOBILE&&navigator.canShare){
+    const file=new File([blob],filename,{type:mimeType});
+    if(navigator.canShare({files:[file]})){
+      try{await navigator.share({files:[file],title:'Slit-Scan Filter'});return;}
+      catch(e){if(e.name==='AbortError')return;}
+    }
+  }
+  const url=URL.createObjectURL(blob);const a=document.createElement('a');
+  a.href=url;a.download=filename;document.body.appendChild(a);a.click();
+  document.body.removeChild(a);URL.revokeObjectURL(url);
+}
+photoBtn.addEventListener('click',()=>{
+  flashEffect();
+  const tmp=document.createElement('canvas');tmp.width=canvas.width;tmp.height=canvas.height;
+  const tltx=tmp.getContext('2d');tltx.drawImage(canvas,0,0);
+  tmp.toBlob(b=>saveFile(b,'slit-scan-'+Date.now()+'.png','image/png'),'image/png');
+});
+
+startCamera();
+</script>
+</body>
+</html>
